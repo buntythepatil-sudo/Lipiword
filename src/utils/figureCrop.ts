@@ -1,4 +1,94 @@
-import type { FigureBox } from '../types';
+import type { FigureAlign, FigureBox, FigureSize } from '../types';
+
+export function inferFigureAlignFromBox(box?: FigureBox): FigureAlign {
+  if (!box) return 'center';
+  const width = Math.max(1, box.xmax - box.xmin);
+  const leftMargin = Math.max(0, box.xmin);
+  const rightMargin = Math.max(0, 1000 - box.xmax);
+
+  // Full-span or near-full-span diagrams sit centered across the page
+  if (width >= 700 && Math.abs(leftMargin - rightMargin) <= 140) {
+    return 'center';
+  }
+  if (rightMargin - leftMargin > 90) {
+    return 'left';
+  }
+  if (leftMargin - rightMargin > 90) {
+    return 'right';
+  }
+  return 'center';
+}
+
+export function computeProportionalFigureDimensions(params: {
+  naturalWidth: number;
+  naturalHeight: number;
+  maxContentWidthPx: number;
+  maxContentHeightPx: number;
+  size?: FigureSize;
+  figureBox?: FigureBox;
+}): { width: number; height: number } {
+  const natW = Math.max(16, params.naturalWidth || 200);
+  const natH = Math.max(16, params.naturalHeight || 150);
+  const size = params.size || 'auto';
+
+  let targetMaxWidthPx: number;
+  let targetMaxHeightPx: number;
+  let maxUpscale = 1.5;
+
+  if (size === 'auto') {
+    if (params.figureBox) {
+      const boxW = Math.max(20, params.figureBox.xmax - params.figureBox.xmin);
+      const boxH = Math.max(20, params.figureBox.ymax - params.figureBox.ymin);
+      // Assume ~6% page margins on typical scanned documents (~880 normalized printable span)
+      const widthRatio = Math.min(1, Math.max(0.08, boxW / 880));
+      const heightRatio = Math.min(0.85, Math.max(0.04, boxH / 880));
+      targetMaxWidthPx = Math.round(params.maxContentWidthPx * widthRatio);
+      targetMaxHeightPx = Math.round(params.maxContentHeightPx * heightRatio);
+      // Allow scaling cropped or refined figures cleanly to match document proportions
+      maxUpscale = 4;
+    } else {
+      // Standalone uploaded image: keep natural size (capped at page bounds)
+      targetMaxWidthPx = Math.min(natW, params.maxContentWidthPx);
+      targetMaxHeightPx = Math.min(natH, Math.round(params.maxContentHeightPx * 0.72));
+      maxUpscale = 1;
+    }
+  } else {
+    targetMaxWidthPx =
+      size === 'small'
+        ? 190
+        : size === 'large'
+        ? 470
+        : size === 'full'
+        ? params.maxContentWidthPx
+        : 320;
+    targetMaxHeightPx = size === 'full' ? 520 : 400;
+  }
+
+  const scale = Math.min(
+    targetMaxWidthPx / natW,
+    targetMaxHeightPx / natH,
+    maxUpscale
+  );
+
+  return {
+    width: Math.max(28, Math.round(natW * scale)),
+    height: Math.max(24, Math.round(natH * scale)),
+  };
+}
+
+export async function getImageDimensions(
+  src: string
+): Promise<{ width: number; height: number } | null> {
+  try {
+    const img = await loadImage(src);
+    return {
+      width: img.naturalWidth || img.width || 0,
+      height: img.naturalHeight || img.height || 0,
+    };
+  } catch {
+    return null;
+  }
+}
 
 function loadImage(src: string): Promise<HTMLImageElement> {
   return new Promise((resolve, reject) => {

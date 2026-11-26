@@ -22,11 +22,13 @@ import {
 import type {
   ExamHeaderConfig,
   FigureAlign,
+  FigureBox,
   FigureSize,
   LipiDocument,
   McqOption,
   TypographySettings,
 } from '../types';
+import { computeProportionalFigureDimensions } from './figureCrop';
 import { resolveMcqColumns } from './mcqLayout';
 import { splitScriptSegments } from './scriptRuns';
 
@@ -142,8 +144,9 @@ function formatLabeledMeta(
 
 async function buildFigureImageRun(
   dataUrl: string,
-  size: FigureSize = 'medium',
-  hasMarksColumn = false
+  size: FigureSize = 'auto',
+  hasMarksColumn = false,
+  figureBox?: FigureBox
 ): Promise<ImageRun | null> {
   try {
     const img = await new Promise<HTMLImageElement>((resolve, reject) => {
@@ -156,21 +159,16 @@ async function buildFigureImageRun(
     const natW = img.naturalWidth || 200;
     const natH = img.naturalHeight || 150;
 
-    // A4 Narrow content width: ~697px (or ~607px with right marks column) at 96 DPI
-    const fullWidthPx = hasMarksColumn ? 590 : 680;
-    const targetMaxWidthPx =
-      size === 'small'
-        ? 190
-        : size === 'large'
-        ? 470
-        : size === 'full'
-        ? fullWidthPx
-        : 320;
-    const targetMaxHeightPx = size === 'full' ? 520 : 400;
-
-    const scale = Math.min(targetMaxWidthPx / natW, targetMaxHeightPx / natH, 1.5);
-    const width = Math.max(40, Math.round(natW * scale));
-    const height = Math.max(30, Math.round(natH * scale));
+    // A4 Narrow content width: ~698px (or ~608px with right marks column) at 96 DPI
+    const fullWidthPx = hasMarksColumn ? 608 : 698;
+    const { width, height } = computeProportionalFigureDimensions({
+      naturalWidth: natW,
+      naturalHeight: natH,
+      maxContentWidthPx: fullWidthPx,
+      maxContentHeightPx: 1026,
+      size,
+      figureBox,
+    });
 
     const canvas = document.createElement('canvas');
     canvas.width = natW;
@@ -831,8 +829,9 @@ export async function exportLipiDocumentToDocx(
       const imgRun = block.figureDataUrl
         ? await buildFigureImageRun(
             block.figureDataUrl,
-            block.figureSize || 'medium',
-            Boolean(marksLabel)
+            block.figureSize || 'auto',
+            Boolean(marksLabel),
+            block.figureBox
           )
         : null;
 

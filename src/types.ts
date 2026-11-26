@@ -29,7 +29,7 @@ export interface FigureBox {
   xmax: number;
 }
 
-export type FigureSize = 'small' | 'medium' | 'large' | 'full';
+export type FigureSize = 'auto' | 'small' | 'medium' | 'large' | 'full';
 export type FigureAlign = 'left' | 'center' | 'right';
 
 export interface DocumentBlock {

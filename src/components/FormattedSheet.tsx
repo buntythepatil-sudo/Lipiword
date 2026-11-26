@@ -26,7 +26,10 @@ import type {
   McqOption,
   TypographySettings,
 } from '../types';
-import { readUploadedFigureFile } from '../utils/figureCrop';
+import {
+  computeProportionalFigureDimensions,
+  readUploadedFigureFile,
+} from '../utils/figureCrop';
 import { resolveMcqColumns } from '../utils/mcqLayout';
 import { hasGujaratiScript, splitScriptSegments } from '../utils/scriptRuns';
 
@@ -169,6 +172,76 @@ function formatMarksDisplay(raw: string): string {
   return `[${trimmed}]`;
 }
 
+const ProportionalFigureImage: React.FC<{
+  src: string;
+  alt: string;
+  size: FigureSize;
+  figureBox?: DocumentBlock['figureBox'];
+  maxContentWidthPx: number;
+}> = ({ src, alt, size, figureBox, maxContentWidthPx }) => {
+  const [naturalDims, setNaturalDims] = useState<{ width: number; height: number } | null>(null);
+
+  useEffect(() => {
+    setNaturalDims(null);
+  }, [src]);
+
+  const computed = naturalDims
+    ? computeProportionalFigureDimensions({
+        naturalWidth: naturalDims.width,
+        naturalHeight: naturalDims.height,
+        maxContentWidthPx,
+        maxContentHeightPx: 1026,
+        size,
+        figureBox,
+      })
+    : null;
+
+  const fallbackMaxW =
+    size === 'small'
+      ? 190
+      : size === 'large'
+      ? 470
+      : size === 'full'
+      ? maxContentWidthPx
+      : size === 'medium'
+      ? 320
+      : figureBox
+      ? Math.round(
+          maxContentWidthPx * Math.min(1, Math.max(0.08, (figureBox.xmax - figureBox.xmin) / 880))
+        )
+      : maxContentWidthPx;
+
+  return (
+    <img
+      src={src}
+      alt={alt}
+      referrerPolicy="no-referrer"
+      onLoad={(e) => {
+        const el = e.currentTarget;
+        if (el.naturalWidth > 0 && el.naturalHeight > 0) {
+          setNaturalDims({ width: el.naturalWidth, height: el.naturalHeight });
+        }
+      }}
+      style={
+        computed
+          ? {
+              width: `${computed.width}px`,
+              height: `${computed.height}px`,
+              maxWidth: '100%',
+              objectFit: 'contain',
+            }
+          : {
+              maxWidth: `${fallbackMaxW}px`,
+              maxHeight: '420px',
+              width: 'auto',
+              height: 'auto',
+            }
+      }
+      className="block rounded border border-[#E4E2DC]/60 bg-white"
+    />
+  );
+};
+
 function formatMetaLabel(
   label: string,
   value: string,
@@ -301,11 +374,18 @@ export const FormattedSheet: React.FC<FormattedSheetProps> = ({
 
   const renderEditableText = (
     block: DocumentBlock,
-    options?: { bold?: boolean; placeholder?: string; center?: boolean }
+    options?: { bold?: boolean; placeholder?: string; align?: 'left' | 'center' | 'right'; center?: boolean }
   ) => {
     const isEditing = editingBlockId === block.id;
     const isGuj = hasGujaratiScript(block.text);
     const editSizeClass = isGuj ? 'text-[13.33px]' : 'text-[16px]';
+    const textAlign = options?.align ?? (options?.center ? 'center' : 'left');
+    const alignClass =
+      textAlign === 'center'
+        ? 'text-center'
+        : textAlign === 'right'
+        ? 'text-right'
+        : 'text-left';
 
     if (isEditing) {
       return (
@@ -315,9 +395,7 @@ export const FormattedSheet: React.FC<FormattedSheetProps> = ({
           placeholder={options?.placeholder}
           onBlur={() => setEditingBlockId((prev) => (prev === block.id ? null : prev))}
           onChange={(val) => onUpdateBlock(block.id, { text: val })}
-          className={`${editSizeClass} ${options?.bold ? 'font-bold' : ''} ${
-            options?.center ? 'text-center' : ''
-          } text-[#18181B] ${densitySpacing.leading}`}
+          className={`${editSizeClass} ${options?.bold ? 'font-bold' : ''} ${alignClass} text-[#18181B] ${densitySpacing.leading}`}
         />
       );
     }
@@ -327,7 +405,7 @@ export const FormattedSheet: React.FC<FormattedSheetProps> = ({
         text={block.text}
         placeholder={options?.placeholder}
         bold={options?.bold}
-        className={`${options?.center ? 'text-center' : ''} ${densitySpacing.leading}`}
+        className={`${alignClass} ${densitySpacing.leading}`}
         onClick={() => {
           onSelectBlock(block.id, block.pageIndex);
           setEditingBlockId(block.id);
@@ -665,7 +743,7 @@ export const FormattedSheet: React.FC<FormattedSheetProps> = ({
                                 : block.options,
                             mcqLayout: nextType === 'mcq' ? block.mcqLayout || 'auto' : undefined,
                             figureSize:
-                              nextType === 'figure' ? block.figureSize || 'medium' : undefined,
+                              nextType === 'figure' ? block.figureSize || 'auto' : undefined,
                             figureAlign:
                               nextType === 'figure' ? block.figureAlign || 'center' : undefined,
                           });
@@ -750,7 +828,7 @@ export const FormattedSheet: React.FC<FormattedSheetProps> = ({
                       {block.type === 'figure' && (
                         <>
                           <select
-                            value={block.figureSize || 'medium'}
+                            value={block.figureSize || 'auto'}
                             onChange={(e) =>
                               onUpdateBlock(block.id, {
                                 figureSize: e.target.value as FigureSize,
@@ -759,6 +837,7 @@ export const FormattedSheet: React.FC<FormattedSheetProps> = ({
                             aria-label="Figure size"
                             className="rounded-md border border-[#E4E2DC] bg-white px-2 py-1 text-xs font-medium text-[#18181B] outline-none focus:border-[#1D3557]"
                           >
+                            <option value="auto">Original (Match Doc)</option>
                             <option value="small">Small</option>
                             <option value="medium">Medium</option>
                             <option value="large">Large</option>
@@ -1088,31 +1167,26 @@ export const FormattedSheet: React.FC<FormattedSheetProps> = ({
                       <div className="flex-1 min-w-0">
                         {(() => {
                           const align = block.figureAlign || 'center';
-                          const size = block.figureSize || 'medium';
+                          const size = block.figureSize || 'auto';
+                          const hasMarks = Boolean(typography.showMarksBadges && block.marks?.trim());
+                          const maxFigWidthPx = Math.max(200, contentWidth - (hasMarks ? 92 : 0));
                           const alignFlexClass =
                             align === 'left'
                               ? 'items-start text-left'
                               : align === 'right'
                               ? 'items-end text-right'
                               : 'items-center text-center';
-                          const maxWClass =
-                            size === 'small'
-                              ? 'max-w-[190px]'
-                              : size === 'large'
-                              ? 'max-w-[470px]'
-                              : size === 'full'
-                              ? 'max-w-full'
-                              : 'max-w-[320px]';
 
                           return (
                             <div className={`flex flex-col ${alignFlexClass} gap-1`}>
                               {block.figureDataUrl ? (
-                                <div className="relative inline-block">
-                                  <img
+                                <div className="relative inline-block max-w-full">
+                                  <ProportionalFigureImage
                                     src={block.figureDataUrl}
                                     alt={block.text || 'Scanned diagram or figure'}
-                                    referrerPolicy="no-referrer"
-                                    className={`${maxWClass} w-auto max-h-[380px] object-contain rounded border border-[#E4E2DC]/60 bg-white`}
+                                    size={size}
+                                    figureBox={block.figureBox}
+                                    maxContentWidthPx={maxFigWidthPx}
                                   />
                                   {refiningBlockIds[block.id] && (
                                     <div className="absolute inset-0 flex items-center justify-center rounded bg-white/80 backdrop-blur-[1px] font-sans">
@@ -1169,7 +1243,7 @@ export const FormattedSheet: React.FC<FormattedSheetProps> = ({
                               {(block.text.trim() || isSelected) && (
                                 <div className="w-full max-w-[480px]">
                                   {renderEditableText(block, {
-                                    center: align === 'center',
+                                    align,
                                     placeholder: 'Figure caption / label (optional)...',
                                   })}
                                 </div>

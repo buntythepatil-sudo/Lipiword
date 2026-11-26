@@ -33,7 +33,12 @@ import type {
   TypographySettings,
 } from './types';
 import { exportLipiDocumentToDocx } from './utils/docxExport';
-import { cropFigureFromPage, renderSvgToHighDpiPng } from './utils/figureCrop';
+import {
+  cropFigureFromPage,
+  getImageDimensions,
+  inferFigureAlignFromBox,
+  renderSvgToHighDpiPng,
+} from './utils/figureCrop';
 
 const LANGUAGE_OPTIONS: Array<{ value: LanguageFocus; label: string; nativeHint: string }> = [
   { value: 'auto', label: 'Auto-detect', nativeHint: 'All Scripts' },
@@ -510,12 +515,15 @@ export default function App() {
     if (!sourceDataUrl) return;
     setRefiningBlockIds((prev) => ({ ...prev, [blockId]: true }));
     try {
+      const dims = await getImageDimensions(sourceDataUrl);
       const res = await fetch('/api/refine-figure', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           imageDataUrl: sourceDataUrl,
           caption: caption || '',
+          targetWidth: dims?.width,
+          targetHeight: dims?.height,
         }),
       });
       const data = await parseApiJson<{
@@ -631,8 +639,8 @@ export default function App() {
         rawFigureDataUrl: result.dataUrl,
         isRefinedFigure: false,
         figureEnhance: result.enhance,
-        figureSize: 'medium',
-        figureAlign: 'center',
+        figureSize: 'auto',
+        figureAlign: inferFigureAlignFromBox(result.box),
       };
       setDocumentData((prev) => {
         const base = prev || createEmptyDocument(examHeader);
@@ -696,7 +704,7 @@ export default function App() {
             ]
           : undefined,
       mcqLayout: type === 'mcq' ? 'auto' : undefined,
-      figureSize: type === 'figure' ? 'medium' : undefined,
+      figureSize: type === 'figure' ? 'auto' : undefined,
       figureAlign: type === 'figure' ? 'center' : undefined,
       figureEnhance: type === 'figure' ? true : undefined,
       pageIndex: activePageIndex,

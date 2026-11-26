@@ -8,6 +8,7 @@ import type {
   StructurePreset,
   BlockType,
   DocumentBlock,
+  FigureAlign,
   IndentLevel,
   McqOption,
 } from './src/types.ts';
@@ -73,7 +74,7 @@ function buildSystemInstruction(
   };
 
   const figuresGuidance = scanFigures
-    ? 'CRITICAL RULE — FIGURES, DIAGRAMS & IMAGES (MATHS / SCIENCE / GENERAL): Whenever a page contains a drawn or printed figure, geometry diagram (triangle, circle, angle, number line, graph, coordinate plane), circuit diagram, ray/optics diagram, physics or chemistry apparatus, chemical structure, biology sketch, chart, map, or standalone picture/image, emit a block with type "figure" at its exact reading-order position (for example, directly after the question stem that refers to it). Provide "figureBox" as tight 0-1000 normalized coordinates { "ymin", "xmin", "ymax", "xmax" } (top-left = 0,0; bottom-right = 1000,1000) enclosing the entire diagram and its figure labels/axes/arrows while excluding unrelated surrounding question text. Put any figure caption or concise figure label in "text" (or empty string if unlabeled), and put any right-side mark aligned exclusively with that figure in "marks". Do NOT emit "figure" for ordinary text or inline equations.'
+    ? 'CRITICAL RULE — FIGURES, DIAGRAMS & IMAGES (MATHS / SCIENCE / GENERAL): Whenever a page contains a drawn or printed figure, geometry diagram (triangle, circle, angle, number line, graph, coordinate plane), circuit diagram, ray/optics diagram, physics or chemistry apparatus, chemical structure, biology sketch, chart, map, or standalone picture/image, emit a block with type "figure" at its exact reading-order position (for example, directly after the question stem that refers to it). Provide "figureBox" as tight 0-1000 normalized coordinates { "ymin", "xmin", "ymax", "xmax" } (top-left = 0,0; bottom-right = 1000,1000) enclosing the entire diagram and its figure labels/axes/arrows while excluding unrelated surrounding question text. Also set "figureAlign" to "left", "center", or "right" matching the exact horizontal alignment of the picture on the uploaded page (do NOT change left-aligned or right-aligned pictures to "center"). Put any figure caption or concise figure label in "text" (or empty string if unlabeled), and put any right-side mark aligned exclusively with that figure in "marks". Do NOT emit "figure" for ordinary text or inline equations.'
     : 'Do NOT emit "figure" blocks; transcribe text, questions, and marks only.';
 
   return [
@@ -162,12 +163,16 @@ const transcriptionSchema = {
             },
             required: ['ymin', 'xmin', 'ymax', 'xmax'],
           },
+          figureAlign: {
+            type: Type.STRING,
+            description: 'For type "figure", horizontal alignment on the uploaded page: "left", "center", or "right". Use "center" for non-figure blocks.',
+          },
           pageIndex: {
             type: Type.INTEGER,
             description: '0-based index of the source paper image this block originated from.',
           },
         },
-        required: ['type', 'text', 'indentLevel', 'marks', 'options', 'figureBox', 'pageIndex'],
+        required: ['type', 'text', 'indentLevel', 'marks', 'options', 'figureBox', 'figureAlign', 'pageIndex'],
       },
     },
   },
@@ -292,6 +297,31 @@ async function startServer() {
               }
             }
 
+            let figureAlign: FigureAlign | undefined;
+            if (type === 'figure') {
+              const leftGap = figureBox ? figureBox.xmin : 0;
+              const rightGap = figureBox ? 1000 - figureBox.xmax : 0;
+              const boxWidth = figureBox ? figureBox.xmax - figureBox.xmin : 0;
+              const boxAlign: FigureAlign =
+                !figureBox || (boxWidth >= 700 && Math.abs(leftGap - rightGap) <= 140)
+                  ? 'center'
+                  : rightGap - leftGap > 90
+                  ? 'left'
+                  : leftGap - rightGap > 90
+                  ? 'right'
+                  : 'center';
+
+              const rawAlign = String(b.figureAlign || '').trim().toLowerCase();
+              if (rawAlign === 'left' || rawAlign === 'center' || rawAlign === 'right') {
+                figureAlign =
+                  rawAlign === 'center' && figureBox && Math.abs(leftGap - rightGap) > 200
+                    ? boxAlign
+                    : (rawAlign as FigureAlign);
+              } else {
+                figureAlign = boxAlign;
+              }
+            }
+
             return {
               id: `blk-${Date.now()}-${idx}`,
               type,
@@ -302,8 +332,8 @@ async function startServer() {
               mcqLayout: type === 'mcq' ? ('auto' as const) : undefined,
               figureBox,
               figureEnhance: type === 'figure' ? true : undefined,
-              figureSize: type === 'figure' ? ('medium' as const) : undefined,
-              figureAlign: type === 'figure' ? ('center' as const) : undefined,
+              figureSize: type === 'figure' ? ('auto' as const) : undefined,
+              figureAlign,
               pageIndex,
             } satisfies DocumentBlock;
           })
@@ -399,9 +429,11 @@ async function startServer() {
         });
       }
 
-      const { imageDataUrl, caption } = req.body as {
+      const { imageDataUrl, caption, targetWidth, targetHeight } = req.body as {
         imageDataUrl?: string;
         caption?: string;
+        targetWidth?: number;
+        targetHeight?: number;
       };
 
       if (!imageDataUrl || typeof imageDataUrl !== 'string') {
@@ -414,6 +446,20 @@ async function startServer() {
         ? imageDataUrl.split(',')[1]
         : imageDataUrl;
 
+      let viewBoxRule =
+        '4. Set a clean viewBox (typically 420x300 to 680x480) matching the exact proportions/aspect ratio of the input image with at least 24px padding around all strokes and text labels so nothing is clipped.';
+      if (
+        typeof targetWidth === 'number' &&
+        typeof targetHeight === 'number' &&
+        targetWidth > 20 &&
+        targetHeight > 20
+      ) {
+        const aspect = targetWidth / targetHeight;
+        const vbW = aspect >= 1 ? 560 : Math.max(220, Math.round(560 * aspect));
+        const vbH = aspect >= 1 ? Math.max(180, Math.round(560 / aspect)) : 560;
+        viewBoxRule = `4. Preserve the EXACT aspect ratio of the input figure: use viewBox="0 0 ${vbW} ${vbH}" width="${vbW}" height="${vbH}" with balanced padding so the refined diagram matches the original figure's shape and proportions without stretching.`;
+      }
+
       const systemInstruction = [
         'You are an expert technical textbook illustrator and scientific vector draftsman.',
         'Your task is to redraw a cropped hand-drawn Maths, Physics, Chemistry, Biology, or exam-paper figure into a crisp, clean, publication-grade SVG diagram.',
@@ -421,7 +467,7 @@ async function startServer() {
         '1. Faithfully preserve EVERY geometric shape, angle, curve, arrow, circuit symbol, ray, axis, apparatus part, vertex label, measurement, number, equation, and text label shown in the hand-drawn sketch.',
         '2. Preserve all labels in their exact original script and language (English, Gujarati, Hindi Devanagari, Sanskrit) — NEVER translate labels.',
         '3. Use a pure white background: include <rect x="0" y="0" width="100%" height="100%" fill="#FFFFFF" /> as the first element inside <svg>.',
-        '4. Set a clean viewBox (typically 420x300 to 680x480) with at least 28px padding around all strokes and text labels so nothing is clipped.',
+        viewBoxRule,
         '5. Use crisp uniform strokes (stroke="#18181B", stroke-width="2", stroke-linecap="round", stroke-linejoin="round"), true geometric primitives (<line>, <polygon>, <circle>, <ellipse>, <path>, <rect>), dashed auxiliary/hidden lines (stroke-dasharray="5,4"), right-angle square markers where drawn, and clean <marker id="arrow" ...> arrowheads where arrows appear.',
         '6. Place text labels (<text>) cleanly with font-family="Plus Jakarta Sans, Noto Sans Gujarati, Noto Sans Devanagari, sans-serif", font-size="15" to "18", fill="#18181B", and clear spacing so labels never overlap lines or shapes.',
         '7. Do NOT use <script>, <foreignObject>, <image>, or external URLs.',
